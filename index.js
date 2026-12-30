@@ -10,68 +10,53 @@ const WIX_API_KEY = process.env.WIX_API_KEY;
 const WIX_ACCOUNT_ID = process.env.WIX_ACCOUNT_ID;
 const WIX_SITE_ID = process.env.WIX_SITE_ID;
 
-// Model configuration
-const MUSE_MODEL      = "meta/muse-spark-1.3"; // Base model / best for continuity and world setting
-const GROK_MODEL      = "meta-llama/llama-4-scout";   // Not really grok. A backup for Muse
-const DEEPSEEK_MODEL  = "x-ai/grok-4.7"; // Unhinged model / best for gritty and extra explicit
-const GROKCHAIN_MODEL  = "x-ai/grok-4.5"; // Unhinged model fallback / best for gritty and extra explicit
-const GEMINI_MODEL = "x-ai/grok-4.20-multi-agent"; // Creative model / best for Originality / Temptation chain <- TEST CHAIN
-const ARGON_MODEL = "google/gemini-4-neon"; // Creative model / best for Originality / Temptation chain 
-const AION_MODEL = "aion-labs/aion-3.5"; // Obsession model / spice okay / world building okay
-const DEEPSV4_MODEL = "deepseek/deepseek-v4.1-flash-1017"; // Obsession chain backup / Spice safe / World building safe
-const GOOGLE_MODEL = "google/gemini-4-carbon";  // Surrender model / spice okay / filthy
-const COMMAND_R_MODEL = "google/gemini-3.8-flash"; // Surrender model backup/ spice okay / filthy
+const { AsyncLocalStorage } = require('async_hooks');
+const authorStore = new AsyncLocalStorage(); // holds { apiKey, models } for one request
 
-
-// Temperature per model (edit these numbers to play around)
-const MODEL_TEMPS = {
-  [MUSE_MODEL]: 0.65,
-  [GROK_MODEL]: 0.95,
-  [DEEPSEEK_MODEL]: 0.60,
-  [COMMAND_R_MODEL]:  0.55,
-  [GEMINI_MODEL]: 0.95,
-  [ARGON_MODEL]: 0.95,
-  [AION_MODEL]: 0.95,
-  [DEEPSV4_MODEL]: 0.95,
-  [GOOGLE_MODEL]: 1.10,
-  [GROKCHAIN_MODEL]: 0.85,
-};
-
-const CHASTE_CHAIN = [MUSE_MODEL, GROK_MODEL];
-const TENSION_CHAIN = [GEMINI_MODEL, ARGON_MODEL];   // Temptation + Obsession
-const OBSESSION_CHAIN = [AION_MODEL, DEEPSV4_MODEL]; // Obsession chain / Spice safe / World building safe
-const SPICE_CHAIN  = [GOOGLE_MODEL, COMMAND_R_MODEL]; // command model is google flash backup
-const FERAL_CHAIN  = [DEEPSEEK_MODEL, GROKCHAIN_MODEL];   // <-- add (DEEPSEEK_MODEL is your x-ai/grok-4.5 slug)
-
+// Models come from each author's saved slots. No house models here.
+const MODEL_TEMPS = {}; // empty for now, until we update callAI
 
 const TEMPTATION = [
-  { name: 'Chaste',       chain: CHASTE_CHAIN, note: 'Content: No spice needed. May still reflect characters internal dirty thoughts.' },
-  { name: 'Temptation',   chain: TENSION_CHAIN,  note: 'Intensity: Build tension, Obsession, longing and restraint. The devil is knocking. Make the fall worth it.' },
-  { name: 'Obsession',    chain: OBSESSION_CHAIN,  note: 'Intensity: obsessive and consuming psychological and character actions. Let desire and fixation escalate. Let characters border on madness.' },
-  { name: 'Surrender',    chain: SPICE_CHAIN,  note: 'Intensity: resistance gives way. Lean fully into the heat.' },
-  { name: 'Unrestrained', chain: FERAL_CHAIN,  note: 'Intensity: nothing held back. Scene can contain explicit sexual content.' }
+  { name: 'Chaste',       temp: 0.65, note: 'Content: No spice needed. May still reflect characters internal dirty thoughts.' },
+  { name: 'Temptation',   temp: 0.95, note: 'Intensity: a pull. Build tension, longing and restraint. Take note of the character profile and enhance their psychology. If the scene calls for spice, amp it up.' },
+  { name: 'Obsession',    temp: 0.95, note: 'Intensity: obsessive and consuming. Let desire and fixation escalate. Take note of the character profile and enhance their psychology.' },
+  { name: 'Surrender',    temp: 0.95, note: 'Intensity: resistance gives way. Lean fully into the heat. Enhance character psychology.' },
+  { name: 'Unrestrained', temp: 0.68, note: 'Intensity: nothing held back. Follow the scene wherever it goes.' }
 ];
-const FERAL_NOTE = `FERAL MODE: You are in feral mode. Be creative. Original and absolutely unhinged, enahnced those dark character thoughts, raise the tension, make the reader uncomfortable even as they crave it.`;
 
-function getTemptation(level) {
-  const n = Number(level);
-  return TEMPTATION[Number.isInteger(n) && n >= 0 && n <= 4 ? n : 0];
+function buildChain(primary, backup) {
+  const chain = [primary, backup].filter(Boolean);
+  if (!chain.length) throw new Error('No model saved for this slot. Add one in My Models.');
+  return chain;
 }
+
+function getTemptation(level, models) {
+  const n = Number(level);
+  const i = Number.isInteger(n) && n >= 0 && n <= 4 ? n : 0;
+  return { ...TEMPTATION[i], chain: buildChain(models[`model${i + 1}`], models[`backup${i + 1}`]) };
+}
+
+function getChatChain(personaType, models) {
+  return personaType === 'author-mode'
+    ? buildChain(models.authorMode1, models.authorBackup1)
+    : buildChain(models.chat1, models.chatBackup1);
+}
+
 // ============================================
 // AI CALL WITH FALLBACK
 // ============================================
 async function callAI(messages, temperature = 0.85, maxTokens = 6500, label = 'AI', modelChain) {
-  const models = (Array.isArray(modelChain) && modelChain.length) ? modelChain : CHASTE_CHAIN;
-  const apiKey = process.env.OPENROUTER_API_KEY;
-  
-  if (!apiKey) {
-    throw new Error("No API key configured");
-  }
-  
-  for (const model of models) {
+  const { apiKey, models = {} } = authorStore.getStore() || {};
+  if (!apiKey) throw new Error("Add your OpenRouter API key in My Models");
+
+  const chain = (Array.isArray(modelChain) && modelChain.length)
+    ? modelChain
+    : buildChain(models.model1, models.backup1);
+
+  for (const model of chain) {
     try {
       console.log(`🤖 [${label}] Trying model: ${model}`);
-      
+
       const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -80,39 +65,34 @@ async function callAI(messages, temperature = 0.85, maxTokens = 6500, label = 'A
           'HTTP-Referer': 'https://amygonzalez305.wixsite.com/the-draft-reaper/devil-muse-server',
           'X-Title': 'Devil Muse'
         },
-        body: JSON.stringify({
-          model: model,
-          messages: messages,
-          temperature: MODEL_TEMPS[model] ?? temperature,
-          max_tokens: maxTokens
-        })
+        body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens })
       });
-      
+
       if (!response.ok) {
-        const errorText = await response.text();
-        console.error(`❌ ${model} failed:`, errorText);
+        console.error(`❌ ${model} failed with status ${response.status}`);
         continue;
       }
-      
+
       const data = await response.json();
       const text = data?.choices?.[0]?.message?.content;
 
       if (!text || !text.trim()) {
-      console.error(`⚠️ ${model} returned empty content (finish_reason: ${data?.choices?.[0]?.finish_reason})`);
-      continue;
-     }
+        console.error(`⚠️ ${model} returned empty content (finish_reason: ${data?.choices?.[0]?.finish_reason})`);
+        continue;
+      }
 
-     console.log(`✅ Success with ${model}`);
-     return text;
-      
+      console.log(`✅ Success with ${model}`);
+      return text;
+
     } catch (error) {
       console.error(`❌ ${model} error:`, error.message);
-      continue;
     }
   }
-  
-  throw new Error("All models failed");
+
+  throw new Error("Both models failed. Check your model names, API key and OpenRouter credits.");
 }
+
+
 // ============================================
 // QUERY WIX CMS
 // ============================================
@@ -153,6 +133,51 @@ async function queryWixCMS(collection, filter = {}, limit = 10) {
     return { items: [] };
   }
 }
+
+// ============================================
+// MEMBERS TOKENS
+// ============================================
+
+const crypto = require('crypto'); // using import? import crypto from 'crypto';
+
+function memberFromToken(token) {
+  const secret = process.env.AUTHOR_TOKEN_SECRET;
+  const [payload, sig] = String(token || '').split('.');
+  if (!secret || !payload || !sig) return null;
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  if (sig.length !== expected.length ||
+      !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  const { m, exp } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+  return exp > Date.now() ? m : null;
+}
+
+async function loadAuthor(req, res, next) {
+  try {
+    const memberId = memberFromToken(req.body?.authorToken);
+    delete req.body.authorToken;
+    if (!memberId) {
+      return res.status(401).json({ status: 'error', error: 'Please refresh the page and log in again.' });
+    }
+
+    const mine = { _owner: { $eq: memberId } };
+    const [members, keys] = await Promise.all([
+      queryWixCMS('Members', mine, 1),
+      queryWixCMS('AuthorKeys', mine, 1)
+    ]);
+    const models = members.items[0]?.data || {};
+    const apiKey = String(keys.items[0]?.data?.api || '').trim();
+    if (!apiKey) {
+      return res.status(400).json({ status: 'error', error: 'Add your OpenRouter API key in My Models.' });
+    }
+
+    req.body.authorModels = models; // replaces anything the browser sent
+    authorStore.run({ apiKey, models }, next);
+  } catch (err) {
+    console.error('loadAuthor failed:', err.message);
+    res.status(500).json({ status: 'error', error: 'Could not load your settings.' });
+  }
+}
+
 
 // ============================================
 // GET CHARACTER CONTEXT FROM WIX (MULTI-CHARACTER)
@@ -276,8 +301,7 @@ async function getRelatedChapters(storyTags) {
   // Oldest to newest, so numbering stays right before we trim to the recent ones
   const sorted = result.items
     .filter(it => (it.data?.summary || "").trim())
-    .sort((a, b) => new Date(a.data?._createdDate).getTime() - new Date(b.data?._createdDate).getTime());
-
+    .sort((a, b) => new Date(a.data?._createdDate?.$date || a.data?._createdDate) - new Date(b.data?._createdDate?.$date || b.data?._createdDate));
   const chapters = sorted
     .map((item, i) => ({
       title: `Chapter ${i + 1}`,
@@ -422,7 +446,7 @@ async function getLorebookTags(loreTags) {
 // UPDATED DEVIL POV - WITH CATALYST CONTEXT
 // ============================================
 
-app.post('/devil-pov', async (req, res) => {
+app.post('/devil-pov',  loadAuthor, async (req, res) => {
   try {
     console.log("👿 Devil POV - Full context mode");
     const startTime = Date.now();
@@ -434,7 +458,7 @@ app.post('/devil-pov', async (req, res) => {
       toneTags,
       catalystTags,
       temptation,
-      feralMode
+      authorModels
     } = req.body;
 
     // Accept either casing from the frontend
@@ -522,11 +546,9 @@ ${loreContext}`;
     }
 
 
-    const t = getTemptation(temptation);
-    systemPrompt += `\n\n${t.note}`;
-    if (feralMode) systemPrompt += `\n\n${FERAL_NOTE}`;   // <-- goes here
-    console.log(`🌡️ Temptation level: ${t.name}`);
-    console.log(`🐺 Feral mode: ${feralMode ? 'ON' : 'off'}`);   // <-- here
+    const t = getTemptation(temptation, authorModels);
+systemPrompt += `\n\n${t.note}`;
+    
 
  
 
@@ -574,7 +596,7 @@ Write ONLY the chapter from your POV. No explanations, no meta-commentary. Pure 
         const result = await callAI([
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt }
-    ], 0.85, 6500, 'DevilPOV', feralMode ? FERAL_CHAIN : t.chain);
+    ], t.temp, 6500, 'DevilPOV', t.chain);
 
     console.log(`✅ AI responded in ${Date.now() - aiStart}ms`);
     console.log(`🎉 Total time: ${Date.now() - startTime}ms`);
@@ -612,6 +634,5 @@ Write ONLY the chapter from your POV. No explanations, no meta-commentary. Pure 
 const PORT = process.env.PORT || 3333;
 app.listen(PORT, () => {
   console.log(`🔥 Devil Muse listening on port ${PORT}`);
-  console.log(`   Chaste: ${CHASTE_CHAIN.join(' → ')} | Spice: ${SPICE_CHAIN.join(' → ')}`);
-  console.log(`   API Key configured: ${process.env.OPENROUTER_API_KEY ? 'YES ✅' : 'NO ❌'}`);
+  console.log(`   Models and API keys: supplied by each author`);
 });
