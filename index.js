@@ -56,7 +56,7 @@ async function callAI(messages, temperature = 0.85, maxTokens = 6500, label = 'A
 
   const chain = (Array.isArray(modelChain) && modelChain.length)
     ? modelChain
-    buildChain(models, 'model1', 'backup1')
+    : buildChain(models, 'model1', 'backup1')
   for (const model of chain) {
     try {
       console.log(`🤖 [${label}] Trying model: ${model}`);
