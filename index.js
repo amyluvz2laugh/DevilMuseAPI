@@ -24,22 +24,27 @@ const TEMPTATION = [
   { name: 'Unrestrained', temp: 0.68, note: 'Intensity: nothing held back. Follow the scene wherever it goes.' }
 ];
 
-function buildChain(primary, backup) {
-  const chain = [primary, backup].filter(Boolean);
+function buildChain(models, primary, backup) {
+  const chain = [models[primary], models[backup]].filter(Boolean);
   if (!chain.length) throw new Error('No model saved for this slot. Add one in My Models.');
+  let saved = {};
+  try { saved = JSON.parse(models.modelSettings || '{}')[primary] || {}; } catch (e) {}
+  const read = (v, min, max) =>
+    v === '' || v == null || isNaN(v) ? undefined : Math.min(max, Math.max(min, Number(v)));
+  chain.settings = { temp: read(saved.temp, 0, 2), tokens: read(saved.tokens, 100, 32000) };
   return chain;
 }
 
 function getTemptation(level, models) {
   const n = Number(level);
   const i = Number.isInteger(n) && n >= 0 && n <= 4 ? n : 0;
-  return { ...TEMPTATION[i], chain: buildChain(models[`model${i + 1}`], models[`backup${i + 1}`]) };
+  return { ...TEMPTATION[i], chain: buildChain(models, `model${i + 1}`, `backup${i + 1}`) };
 }
 
 function getChatChain(personaType, models) {
   return personaType === 'author-mode'
-    ? buildChain(models.authorMode1, models.authorBackup1)
-    : buildChain(models.chat1, models.chatBackup1);
+    ? buildChain(models, 'authorMode1', 'authorBackup1')
+    : buildChain(models, 'chat1', 'chatBackup1');
 }
 
 // ============================================
@@ -51,8 +56,7 @@ async function callAI(messages, temperature = 0.85, maxTokens = 6500, label = 'A
 
   const chain = (Array.isArray(modelChain) && modelChain.length)
     ? modelChain
-    : buildChain(models.model1, models.backup1);
-
+    buildChain(models, 'model1', 'backup1')
   for (const model of chain) {
     try {
       console.log(`🤖 [${label}] Trying model: ${model}`);
@@ -65,7 +69,13 @@ async function callAI(messages, temperature = 0.85, maxTokens = 6500, label = 'A
           'HTTP-Referer': 'https://amygonzalez305.wixsite.com/the-draft-reaper/devil-muse-server',
           'X-Title': 'Devil Muse'
         },
-        body: JSON.stringify({ model, messages, temperature, max_tokens: maxTokens })
+        body: JSON.stringify({
+          model,
+          messages,
+          temperature: chain.settings?.temp ?? temperature,
+          max_tokens: chain.settings?.tokens ?? maxTokens
+        })
+
       });
 
       if (!response.ok) {
